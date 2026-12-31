@@ -1,0 +1,108 @@
+name: run-server
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  deployments: write
+  statuses: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+
+      - name: Build server
+        run: |
+          go mod tidy
+          mkdir -p bin
+          go build -o bin/online-ffmpeg ./cmd/server
+
+      - name: Install cloudflared
+        run: |
+          curl -L -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+
+      - name: Run server + tunnel (keep alive)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PORT: "8090"
+          CONVERT_SLOTS: "4"
+        run: |
+          set +e
+          mkdir -p data/jobs
+          : > server.log
+          tail -n +1 -F server.log &
+
+          SERVER_PID=""
+          port_open() { (exec 3<>/dev/tcp/127.0.0.1/8090) 2>/dev/null; }
+          server_alive() { [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null && port_open; }
+          start_server() {
+            echo "=== $(date -u) iniciando servidor ===" >> server.log
+            setsid ./bin/online-ffmpeg >> server.log 2>&1 &
+            SERVER_PID=$!
+            sleep 2
+            if ! server_alive; then
+              echo "::warning::El servidor no arranco; ultimas lineas de server.log:"
+              tail -n 40 server.log || true
+            fi
+          }
+          stop_server() {
+            if [ -n "$SERVER_PID" ]; then
+              kill -- -"$SERVER_PID" 2>/dev/null || kill "$SERVER_PID" 2>/dev/null || true
+              for i in $(seq 1 10); do kill -0 "$SERVER_PID" 2>/dev/null || break; sleep 1; done
+              kill -9 -- -"$SERVER_PID" 2>/dev/null || true
+              SERVER_PID=""
+            fi
+          }
+          start_tunnel() { : > cloudflared.log; ./cloudflared tunnel --url http://localhost:8090 --no-autoupdate 2>&1 | tee -a cloudflared.log & CF_PID=$!; }
+          wait_tunnel_url() { local url=""; for i in $(seq 1 30); do url=$(grep -o 'https://[-a-zA-Z0-9.]*trycloudflare.com' cloudflared.log | tail -n 1); if [ -n "$url" ]; then echo "$url"; return 0; fi; sleep 2; done; return 1; }
+          publish_url() {
+            local url="$1"
+            echo ""; echo "=========================================="; echo "ONLINE-FFMPEG URL: $url"; echo "=========================================="; echo ""
+            echo "::notice title=ONLINE-FFMPEG URL::$url"
+            gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+              -f state=success \
+              -f context="online-ffmpeg-run-${GITHUB_RUN_ID}" \
+              -f description="Online FFmpeg conversion server" \
+              -f target_url="$url" >/dev/null \
+              && echo "URL publicada como commit status." \
+              || echo "::warning::No se pudo publicar el commit status (continuando)."
+          }
+
+          start_server
+          start_tunnel
+          URL=$(wait_tunnel_url || true)
+          if [ -n "$URL" ]; then publish_url "$URL"; else echo "::warning::No se detecto la URL del tunel en 60s."; fi
+          FAILS=0
+          while true; do
+            sleep 10
+            if server_alive; then FAILS=0; else
+              FAILS=$((FAILS + 1))
+              if [ "$FAILS" -ge 2 ]; then
+                echo "El servidor dejo de responder; reiniciando..."
+                tail -n 80 server.log || true
+                stop_server; start_server; FAILS=0
+              fi
+            fi
+            if ! kill -0 "$CF_PID" 2>/dev/null; then
+              echo "cloudflared termino; reiniciando tunel en 15s..."; sleep 15; start_tunnel
+              NEW_URL=$(wait_tunnel_url || true); if [ -n "$NEW_URL" ]; then publish_url "$NEW_URL"; fi
+            fi
+          done
