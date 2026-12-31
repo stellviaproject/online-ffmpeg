@@ -71,7 +71,7 @@ jobs:
               SERVER_PID=""
             fi
           }
-          start_tunnel() { : > cloudflared.log; ./cloudflared tunnel --url http://localhost:8090 --no-autoupdate 2>&1 | tee -a cloudflared.log & CF_PID=$!; }
+          start_tunnel() { : > cloudflared.log; ./cloudflared tunnel --url http://localhost:8090 --no-autoupdate --protocol http2 2>&1 | tee -a cloudflared.log & CF_PID=$!; }
           wait_tunnel_url() { local url=""; for i in $(seq 1 30); do url=$(grep -o 'https://[-a-zA-Z0-9.]*trycloudflare.com' cloudflared.log | tail -n 1); if [ -n "$url" ]; then echo "$url"; return 0; fi; sleep 2; done; return 1; }
           publish_url() {
             local url="$1"
