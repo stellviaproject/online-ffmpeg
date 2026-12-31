@@ -40,10 +40,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { http.Error(w, "method not allowed", 405); return }
-	// limit memory; actual file streamed to disk
-	if err := r.ParseMultipartForm(32 << 20); err != nil && err != http.ErrNotMultipart {
-		// continue, we'll use MultipartReader
-	}
+	// Streaming directo a disco con MultipartReader (no llamar a ParseMultipartForm antes, consume el body).
 	mr, err := r.MultipartReader()
 	if err != nil { writeJSON(w, 400, map[string]any{"error": "multipart requerido: " + err.Error()}); return }
 
@@ -110,8 +107,15 @@ func (s *Server) handleConvertByID(w http.ResponseWriter, r *http.Request) {
 		if !ok { writeJSON(w, 404, map[string]any{"error": "job no encontrado"}); return }
 		writeJSON(w, 200, job)
 	case http.MethodDelete:
-		if !s.mgr.Cancel(id) { writeJSON(w, 404, map[string]any{"error": "job no encontrado"}); return }
-		writeJSON(w, 200, map[string]any{"ok": true})
+		job, ok := s.mgr.Get(id)
+		if !ok { writeJSON(w, 404, map[string]any{"error": "job no encontrado"}); return }
+		if job.Status == convert.StatusQueued || job.Status == convert.StatusProcessing {
+			s.mgr.Cancel(id)
+			writeJSON(w, 200, map[string]any{"ok": true, "canceled": true})
+			return
+		}
+		s.mgr.Delete(id)
+		writeJSON(w, 200, map[string]any{"ok": true, "deleted": true})
 	default:
 		http.Error(w, "method not allowed", 405)
 	}

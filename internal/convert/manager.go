@@ -100,13 +100,13 @@ func (m *Manager) Slots() (total, busy, free int) {
 }
 
 func (m *Manager) CreateJob(inputPath, inputName string, opts Options) (*Job, error) {
-	if inputPath == "" { return nil, fmt.Errorf("input path vac?o") }
+	if inputPath == "" { return nil, fmt.Errorf("input path vacío") }
 	id := uuid.NewString()
 	outName := strings.TrimSuffix(inputName, filepath.Ext(inputName))
 	if outName == "" { outName = "video" }
 	outName = outName + ".converted.mp4"
 	outPath := filepath.Join(m.workDir, id+"-"+outName)
-	job := &Job{ID: id, Status: StatusQueued, Progress: 0, Message: "En cola de conversi?n remota", InputName: inputName, OutputName: outName, OutputPath: outPath, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	job := &Job{ID: id, Status: StatusQueued, Progress: 0, Message: "En cola de conversión remota", InputName: inputName, OutputName: outName, OutputPath: outPath, CreatedAt: time.Now(), UpdatedAt: time.Now()}
 	m.mu.Lock()
 	m.jobs[id] = job
 	m.mu.Unlock()
@@ -165,7 +165,13 @@ func (m *Manager) update(id string, fn func(*Job)) {
 func (m *Manager) runJob(parent context.Context, id string) {
 	m.mu.Lock()
 	j := m.jobs[id]
-	if j == nil || j.Status == StatusCanceled { m.mu.Unlock(); return }
+	if j == nil || j.Status == StatusCanceled {
+		m.mu.Unlock()
+		metaPath := filepath.Join(m.workDir, id+".meta.json")
+		if meta, err := loadMeta(metaPath); err == nil { _ = os.Remove(meta.InputPath) }
+		_ = os.Remove(metaPath)
+		return
+	}
 	ctx, cancel := context.WithCancel(parent)
 	m.cancel[id] = cancel
 	j.Status = StatusProcessing
@@ -240,7 +246,7 @@ func (m *Manager) runJob(parent context.Context, id string) {
 			}
 		case "progress":
 			if v == "end" {
-				m.update(id, func(j *Job) { j.Progress = 99; j.Message = "Finalizando conversi?n remota..." })
+				m.update(id, func(j *Job) { j.Progress = 99; j.Message = "Finalizando conversión remota..." })
 			}
 		}
 	}
@@ -262,13 +268,13 @@ func (m *Manager) runJob(parent context.Context, id string) {
 	m.update(id, func(j *Job) {
 		j.Status = StatusCompleted
 		j.Progress = 100
-		j.Message = fmt.Sprintf("Conversi?n remota completada (%s)", inputName)
+		j.Message = fmt.Sprintf("Conversión remota completada (%s)", inputName)
 		j.OutputSize = st.Size()
 	})
 }
 
 func (m *Manager) fail(id string, err error) {
-	m.update(id, func(j *Job) { j.Status = StatusFailed; j.Progress = 0; j.Message = "Fall? la conversi?n remota"; j.Error = err.Error() })
+	m.update(id, func(j *Job) { j.Status = StatusFailed; j.Progress = 0; j.Message = "Falló la conversión remota"; j.Error = err.Error() })
 }
 
 func probeDuration(ctx context.Context, ffmpeg, input string) (float64, error) {
@@ -283,6 +289,6 @@ func probeDuration(ctx context.Context, ffmpeg, input string) (float64, error) {
 	if err != nil { return 0, err }
 	s := strings.TrimSpace(string(out))
 	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || v <= 0 { return 0, fmt.Errorf("duraci?n inv?lida") }
+	if err != nil || v <= 0 { return 0, fmt.Errorf("duración inválida") }
 	return v, nil
 }
