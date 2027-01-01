@@ -79,6 +79,12 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 			if val != "" { opts.AudioCodec = val }
 		case "audio_bitrate":
 			if val != "" { opts.AudioBitrate = val }
+		case "audio_sample_rate":
+			if val != "" { opts.AudioSampleRate = val }
+		case "audio_channels":
+			if val != "" { opts.AudioChannels = val }
+		case "tune":
+			if val != "" { opts.Tune = val }
 		case "max_height":
 			if v, err := strconv.Atoi(val); err == nil { opts.MaxHeight = v }
 		}

@@ -31,11 +31,25 @@ type Options struct {
 	VideoCodec      string `json:"video_codec"`
 	AudioCodec      string `json:"audio_codec"`
 	AudioBitrate    string `json:"audio_bitrate"`
+	AudioSampleRate string `json:"audio_sample_rate"`
+	AudioChannels   string `json:"audio_channels"`
+	Tune            string `json:"tune"`
 	MaxHeight       int    `json:"max_height"`
 }
 
 func DefaultOptions() Options {
-	return Options{CRF: 20, Preset: "veryfast", VideoCodec: "libx264", AudioCodec: "aac", AudioBitrate: "128k"}
+	// Mismo perfil por defecto que animix (anime 480p ligero).
+	return Options{
+		CRF:             26,
+		Preset:          "slow",
+		VideoCodec:      "libx264",
+		AudioCodec:      "aac",
+		AudioBitrate:    "64k",
+		AudioSampleRate: "44100",
+		AudioChannels:   "2",
+		Tune:            "animation",
+		MaxHeight:       480,
+	}
 }
 
 type Job struct {
@@ -192,29 +206,34 @@ func (m *Manager) runJob(parent context.Context, id string) {
 	inputPath := meta.InputPath
 	opts := meta.Options
 	if opts.CRF <= 0 { opts = DefaultOptions() }
-	if opts.Preset == "" { opts.Preset = "veryfast" }
+	if opts.Preset == "" { opts.Preset = "slow" }
 	if opts.VideoCodec == "" { opts.VideoCodec = "libx264" }
 	if opts.AudioCodec == "" { opts.AudioCodec = "aac" }
-	if opts.AudioBitrate == "" { opts.AudioBitrate = "128k" }
+	if opts.AudioBitrate == "" { opts.AudioBitrate = "64k" }
+	if opts.AudioSampleRate == "" { opts.AudioSampleRate = "44100" }
+	if opts.AudioChannels == "" { opts.AudioChannels = "2" }
 
 	// probe duration
 	dur, _ := probeDuration(ctx, m.ffmpeg, inputPath)
-	args := []string{"-y", "-i", inputPath, "-map", "0:v:0", "-map", "0:a?","-map", "0:s?","-dn"}
-	// video filter scale
+	// Construcción de args alineada con animix para mismo resultado.
+	args := []string{"-y", "-i", inputPath, "-map", "0:v:0", "-map", "0:a?", "-c:v", opts.VideoCodec, "-crf", strconv.Itoa(opts.CRF), "-preset", opts.Preset}
+	if opts.Tune != "" && (opts.VideoCodec == "libx264" || opts.VideoCodec == "libx265") {
+		args = append(args, "-tune", opts.Tune)
+	}
 	if opts.MaxHeight > 0 {
-		args = append(args, "-vf", fmt.Sprintf("scale=-2:'min(%d,ih)':flags=lanczos", opts.MaxHeight))
+		args = append(args, "-vf", fmt.Sprintf("scale=-2:'min(%d,ih)'", opts.MaxHeight))
 	}
-	args = append(args, "-c:v", opts.VideoCodec)
-	if opts.VideoCodec == "libx264" || opts.VideoCodec == "libx265" {
-		args = append(args, "-crf", strconv.Itoa(opts.CRF), "-preset", opts.Preset)
+	args = append(args, "-pix_fmt", "yuv420p", "-c:a", opts.AudioCodec)
+	if strings.ToLower(opts.AudioCodec) != "copy" {
+		args = append(args, "-b:a", opts.AudioBitrate)
+		if opts.AudioSampleRate != "" {
+			args = append(args, "-ar", opts.AudioSampleRate)
+		}
+		if opts.AudioChannels != "" {
+			args = append(args, "-ac", opts.AudioChannels)
+		}
 	}
-	// copy audio if asked; else reencode
-	if strings.ToLower(opts.AudioCodec) == "copy" {
-		args = append(args, "-c:a", "copy")
-	} else {
-		args = append(args, "-c:a", opts.AudioCodec, "-b:a", opts.AudioBitrate)
-	}
-	args = append(args, "-c:s", "copy", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-loglevel", "error", outPath)
+	args = append(args, "-c:s", "mov_text", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", outPath)
 
 	cmd := exec.CommandContext(ctx, m.ffmpeg, args...)
 	stdout, err := cmd.StdoutPipe()
